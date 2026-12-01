@@ -5,12 +5,16 @@ let flameImage;
 let flameData;
 let fireballSheet;
 let fireballData;
+let launcherSound;
+let edgeExplosionSound;
 let idleFrames = [];
 let runFrames = [];
+let attackFrames = [];
 let flameTimeline = [];
 let flameAttachments = {};
 let fireballFrames = [];
 let fireballs = [];
+let attackStartedAt = -1;
 let backgroundOffset = 0;
 let playerX = 0;
 let trackingX = 0;
@@ -26,6 +30,7 @@ const CHARACTER_HEIGHT_RATIO = 0.28;
 const FIREBALL_SPEED = 720;
 const FIREBALL_FRAME_RATE = 18;
 const FIREBALL_HEIGHT_RATIO = 0.3;
+const ATTACK_FRAME_RATE = 12;
 // flame1.json provides attachment sizes and timing; crops map one-to-one in Sek order.
 const FLAME_ATLAS_REGIONS = [
   { x: 373, y: 863, w: 23, h: 41 },
@@ -64,6 +69,8 @@ function preload() {
   flameData = loadJSON("assets/flame1.json");
   fireballSheet = loadImage("assets/fireball_spritesheet.png");
   fireballData = loadJSON("assets/fireball_spritesheet.json");
+  launcherSound = loadSound("assets/launcher5.mp3");
+  edgeExplosionSound = loadSound("assets/small_explosion1.mp3");
 }
 
 function setup() {
@@ -73,6 +80,7 @@ function setup() {
 
   idleFrames = getAnimationFrames("Idle");
   runFrames = getAnimationFrames("Run");
+  attackFrames = getAnimationFrames("Attack");
   flameTimeline = flameData.animations.animation.slots.Sek_00001.attachment;
   flameAttachments = flameData.skins[0].attachments.Sek_00001;
   fireballFrames = Object.entries(fireballData.frames)
@@ -125,14 +133,22 @@ function draw() {
     edgeEffectStartedAt = millis();
     edgeEffectX =
       playerX + (edgeSide === "left" ? 1 : -1) * halfCharacterWidth * 0.55;
+    edgeExplosionSound.play();
   }
 
   const moving = direction !== 0;
-  const nextState = moving ? "Run" : "Idle";
+  const now = millis();
+  const attackDuration = (attackFrames.length / ATTACK_FRAME_RATE) * 1000;
+  const attacking =
+    attackStartedAt >= 0 && now - attackStartedAt < attackDuration;
+  if (attackStartedAt >= 0 && !attacking) {
+    attackStartedAt = -1;
+  }
+  const nextState = attacking ? "Attack" : moving ? "Run" : "Idle";
 
   if (nextState !== currentState) {
     currentState = nextState;
-    animationStartedAt = millis();
+    animationStartedAt = attacking ? attackStartedAt : now;
   }
 
   if (moving) {
@@ -140,13 +156,21 @@ function draw() {
   }
 
   drawScrollingBackground();
-  drawCharacter(moving ? runFrames : idleFrames, moving ? 12 : 5);
+  if (attacking) {
+    drawCharacter(attackFrames, ATTACK_FRAME_RATE, false);
+  } else {
+    drawCharacter(moving ? runFrames : idleFrames, moving ? 12 : 5);
+  }
   drawFireballs();
   drawEdgeEffect();
   drawControls();
 }
 
 function keyPressed(event) {
+  if (keyCode === 65 || keyCode === 68 || keyCode === 32) {
+    userStartAudio();
+  }
+
   if (keyCode === 32) {
     if (!event?.repeat) {
       launchFireball();
@@ -157,6 +181,11 @@ function keyPressed(event) {
 
 function launchFireball() {
   const direction = getShotDirection();
+  attackStartedAt = attackFrames.length > 0 ? millis() : -1;
+  if (attackStartedAt >= 0) {
+    animationStartedAt = attackStartedAt;
+  }
+  launcherSound.play();
   const characterHeight = height * CHARACTER_HEIGHT_RATIO;
   const frame = fireballFrames[0];
   const fireballHeight = characterHeight * FIREBALL_HEIGHT_RATIO;
@@ -166,7 +195,7 @@ function launchFireball() {
     worldX:
       backgroundOffset +
       playerX +
-      direction * (getCharacterHalfWidth() + fireballWidth * 0.35),
+      direction * (getCharacterHalfWidth() + fireballWidth * 0.15),
     yRatio: 0.82 - (characterHeight * 0.55) / height,
     direction,
     startedAt: millis(),
@@ -255,10 +284,13 @@ function getInitialBackgroundOffset(tileWidth) {
   return constrain(tileWidth * 1.5 - playerX, 0, Math.max(0, tileWidth * 3 - width));
 }
 
-function drawCharacter(frames, framesPerSecond) {
-  const frameIndex =
-    Math.floor(((millis() - animationStartedAt) / 1000) * framesPerSecond) %
-    frames.length;
+function drawCharacter(frames, framesPerSecond, loop = true) {
+  const elapsedFrames = Math.floor(
+    ((millis() - animationStartedAt) / 1000) * framesPerSecond
+  );
+  const frameIndex = loop
+    ? elapsedFrames % frames.length
+    : Math.min(elapsedFrames, frames.length - 1);
   const frame = frames[frameIndex];
   const characterHeight = height * CHARACTER_HEIGHT_RATIO;
   const characterWidth = characterHeight * (frame.w / frame.h);
